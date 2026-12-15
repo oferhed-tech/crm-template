@@ -403,6 +403,9 @@ const whenOf = i => parseDate(i.when);
 const isLate = i => isEvent(i) && !isDone(i) && whenOf(i) && whenOf(i) < Date.now();
 const isStale = i => !isDone(i) && !isEvent(i) && lastTouch(i) && (Date.now()-lastTouch(i)) > 48*36e5;
 const needsSummary = i => i.type==='פגישה' && !isDone(i) && !i.msum && whenOf(i) && whenOf(i) < Date.now();
+// a meeting whose time passed 3 hours ago with no summary or recording is removed (the server closes it too)
+const MEETING_GRACE_MS = 3*36e5;
+const staleMeeting = i => i.type==='פגישה' && !isDone(i) && !String(i.msum||'').trim() && whenOf(i) && Date.now() - whenOf(i).getTime() > MEETING_GRACE_MS;
 function evTitle(i){ return String(i.summary||'').split(' – ')[0] || i.type; }
 function whenText(i){
   const d = whenOf(i); if(!d) return '';
@@ -454,7 +457,7 @@ async function load(){
       MGR = { name: String(d.cfg.managerName||'').trim(), phones: (d.cfg.managerPhones||[]).map(p => String(p).replace(/\D/g,'').slice(-9)) };
       const t = TABS.find(x => x.k === 'eli'); if (t && MGR.name) t.t = '⭐ ' + MGR.name.split(/\s+/)[0];
     }
-    S.items = (d.items || []).filter(i => !isNR(i)); S.templates = d.templates || [];
+    S.items = (d.items || []).filter(i => !isNR(i) && !staleMeeting(i)); S.templates = d.templates || [];
     render(); checkDue(); drawEmpty();
     if (OPEN_ID && S.items.some(i => i.id === OPEN_ID)) openItem(OPEN_ID);
     call('getLastReport').then(r => {
