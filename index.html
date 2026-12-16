@@ -263,7 +263,7 @@
     <h2>💬 וואטסאפ לאיש קשר <button class="x" onclick="closeSheet('waSheet')">✕</button></h2>
     <label class="hint">למי? שם או מספר טלפון</label>
     <div class="inline" style="align-items:center;margin-top:4px">
-      <input id="waQ" class="search" placeholder="למשל: שירה גבאי או 050…" oninput="waSearchSoon()">
+      <input id="waQ" class="search" placeholder="למשל: ישראל ישראלי או 050…" oninput="waSearchSoon()">
       <button class="btn ghost" id="waPhoneBtn" style="display:none;flex:none" onclick="waPickPhone()">📇 מהטלפון</button>
     </div>
     <div id="waRes"></div>
@@ -1293,8 +1293,8 @@ const DEMO = {
   createEvent: (k,t,n,p,w) => ({row:9,id:'P-9',opened:'17/11/2026 09:00:00',name:n,phone:p,summary:t,status:'חדש',type:k,when:w.replace(/(\d+)-(\d+)-(\d+)T/,'$3/$2/$1 '),remind:'30'}),
   saveMeetingSummary: (id,r,n) => ({msum:'📝 סוכם להביא את רשימת הגנים עד יום חמישי.\n\nמשימות המשך:\n• לשלוח רשימה למיה', draft:'היי מיה, תודה על הפגישה. אשלח את רשימת הגנים עד חמישי.'}),
   rescheduleEvent: (id,r,w) => ({when: w.replace(/(\d+)-(\d+)-(\d+)T/,'$3/$2/$1 ')}),
-  searchContacts: (q) => [{name:'שירה גבאי',phone:'0538200956'},{name:'שירה כהן',phone:'0501112222'}].filter(c => c.name.includes(q.trim()) || c.phone.includes(q.replace(/\D/g,''))),
-  getWaQueue: () => [{row:2,name:'דוד גביזון',phone:'0505553212',text:'היי דוד, האולם פנוי ביום חמישי.',options:[]}],
+  searchContacts: (q) => [{name:'נועה לדוגמה',phone:'0500000005'},{name:'נועה בדיקה',phone:'0500000006'}].filter(c => c.name.includes(q.trim()) || c.phone.includes(q.replace(/\D/g,''))),
+  getWaQueue: () => [{row:2,name:'דוד ניסיון',phone:'0500000004',text:'היי דוד, האולם פנוי ביום חמישי.',options:[]}],
   markWaSent: () => true
 };
 
