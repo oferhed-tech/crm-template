@@ -688,7 +688,7 @@ async function saveEvent(){
 /* ---------- reminders while the app is open (the phone alert itself comes from Google Calendar) ---------- */
 function askNotify(){ try{ if(window.Notification && Notification.permission==='default') Notification.requestPermission(); }catch(e){} }
 function checkDue(){
-  let seen = {}; try{ seen = JSON.parse(localStorage.getItem('crm_seen')||'{}'); }catch(e){}
+  let seen = {}; try{ seen = JSON.parse(localStorage.getItem('crmt_seen')||'{}'); }catch(e){}
   const now = Date.now();
   S.items.filter(i => isEvent(i) && !isDone(i) && whenOf(i)).forEach(i => {
     const at = whenOf(i).getTime() - (+i.remind||0)*6e4;
@@ -708,7 +708,7 @@ function checkDue(){
       try{ if(window.Notification && Notification.permission==='granted'){ const n = new Notification('CRM – סיכום פגישה', {body: msg}); n.onclick = () => { window.focus(); openItem(i.id, true); }; } }catch(e){}
     }
   });
-  try{ localStorage.setItem('crm_seen', JSON.stringify(seen)); }catch(e){}
+  try{ localStorage.setItem('crmt_seen', JSON.stringify(seen)); }catch(e){}
 }
 setInterval(checkDue, 60000);
 
