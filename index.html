@@ -2,8 +2,13 @@
 <html lang="he" dir="rtl">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob:; media-src blob:; connect-src https://script.google.com https://script.googleusercontent.com; base-uri 'none'; form-action 'none'; object-src 'none'">
 <meta name="theme-color" content="#0c1b36">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg">
+<link rel="apple-touch-icon" href="icon.svg">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -341,9 +346,9 @@
 
 <div id="waQueue"></div>
 <div id="report"></div>
-<div class="bar"><input class="search" id="q" placeholder="🔍 חיפוש שם, טלפון או נושא…" oninput="render()"></div>
+<div class="bar"><input class="search" id="q" placeholder="🔍 חיפוש שם, טלפון או נושא…" oninput="renderSoon()"></div>
 <div class="tabs" id="tabs"></div>
-<div class="filters"><select id="deptSel" onchange="S.dept=this.value;render()"></select><span class="cnt" id="cnt"></span></div>
+<div class="filters"><select id="deptSel" onchange="S.dept=this.value;S.limit=80;render()"></select><span class="cnt" id="cnt"></span></div>
 <div id="list"><div class="spin">טוען…</div></div>
 
 <div id="detail"></div>
@@ -474,11 +479,12 @@ const TABS = [
   {k:'open', t:'פתוחות'}, {k:'eli', t:'⭐ מנהל'}, {k:'agenda', t:'📅 יומן'}, {k:'urgent', t:'🔴 דחופות'}, {k:'stale', t:'⏳ תקועות'},
   {k:'progress', t:'בטיפול'}, {k:'done', t:'טופלו'}, {k:'all', t:'הכל'}
 ];
-// the manager tab (⭐) comes from the settings tab: name + phones. No manager = no tab.
+// Manager tab comes from server settings when available. The legacy source value keeps
+// existing installations working until their Apps Script starts returning cfg.
 let MGR = { name:'', phones:[] };
-const hasMgr = () => !!(MGR.name || MGR.phones.length);
-const isEli = i => hasMgr() && (String(i.source||'') === 'מנהל' || (MGR.name && String(i.name||'').trim() === MGR.name) || MGR.phones.some(p => p && String(i.phone||'').replace(/\D/g,'').endsWith(p)));
-let S = { items:[], templates:[], tab:'open', dept:'', cur:null, hist:{} };
+const hasMgr = () => !!(MGR.name || MGR.phones.length || S.items.some(i => ['אלי','מנהל'].includes(String(i.source||'').trim())));
+const isEli = i => ['אלי','מנהל'].includes(String(i.source||'').trim()) || ( (MGR.name && String(i.name||'').trim() === MGR.name) || MGR.phones.some(p => p && String(i.phone||'').replace(/\D/g,'').endsWith(p)));
+let S = { items:[], templates:[], tab:'open', dept:'', cur:null, hist:{}, limit:80 };
 
 /* ---------- server bridge: the page talks to the Apps Script "engine" ---------- */
 const CFG = (() => {
@@ -486,7 +492,7 @@ const CFG = (() => {
   try { api = localStorage.getItem('crmt_api') || ''; k = localStorage.getItem('crmt_k') || ''; } catch(e){}
   // a setup link may carry the settings after #  (…/#api=…&k=…)
   const h = new URLSearchParams(location.hash.slice(1));
-  if (h.get('api') && h.get('k')) {
+  if (h.get('api') && h.get('k') && /^https:\/\/script\.google\.com\/.+\/exec$/.test(h.get('api'))) {
     api = h.get('api'); k = h.get('k');
     try { localStorage.setItem('crmt_api', api); localStorage.setItem('crmt_k', k); } catch(e){}
     history.replaceState(null, '', location.pathname);
@@ -497,20 +503,42 @@ const DEMO_MODE = /[?&]demo/.test(location.search);
 const OPEN_ID = new URLSearchParams(location.hash.slice(1)).get('open') || '';
 if (OPEN_ID) history.replaceState(null, '', location.pathname + location.search);
 
-function call(fn, ...args){
-  if (DEMO_MODE) return Promise.resolve(DEMO[fn] ? DEMO[fn](...args) : null);
-  if (!CFG.api || !CFG.k) { showSetup(); return Promise.reject(new Error('NOT_SET_UP')); }
-  return fetch(CFG.api, {
-    method: 'POST',
-    headers: { 'Content-Type': 'text/plain;charset=utf-8' },  // simple request – no CORS preflight
-    body: JSON.stringify({ k: CFG.k, fn, args })
-  }).then(r => r.json()).then(j => {
-    if (!j.ok) {
-      if (j.error === 'UNAUTHORIZED') showSetup('קוד הגישה לא נכון');
-      throw new Error(j.error);
-    }
-    return j.result;
-  });
+const READ_ONLY_CALLS = new Set(['getData','getLastReport','getReports','getWaQueue','searchContacts','getPersonHistory']);
+const sleepMs = ms => new Promise(r => setTimeout(r, ms));
+async function call(fn, ...args){
+  if (DEMO_MODE) return DEMO[fn] ? DEMO[fn](...args) : null;
+  if (!CFG.api || !CFG.k) { showSetup(); throw new Error('NOT_SET_UP'); }
+  // Retry reads only. Retrying a write could create a duplicate ticket/message.
+  const attempts = READ_ONLY_CALLS.has(fn) ? 3 : 1;
+  const timeoutMs = /^(audio|runCommand|summarize)/.test(fn) ? 120000 : (fn === 'getData' ? 30000 : 20000);
+  let lastError;
+  for (let attempt = 0; attempt < attempts; attempt++){
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), timeoutMs);
+    try{
+      const r = await fetch(CFG.api, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },  // simple request – no CORS preflight
+        body: JSON.stringify({ k: CFG.k, fn, args }),
+        signal: ctl.signal,
+        cache: 'no-store',
+        credentials: 'omit',
+        referrerPolicy: 'no-referrer'
+      });
+      let j;
+      try{ j = await r.json(); }catch(e){ throw new Error('תשובת שרת לא תקינה (' + r.status + ')'); }
+      if (!r.ok || !j.ok) {
+        if (j && j.error === 'UNAUTHORIZED') showSetup('קוד הגישה לא נכון');
+        throw new Error((j && j.error) || ('שגיאת שרת ' + r.status));
+      }
+      return j.result;
+    }catch(e){
+      lastError = e && e.name === 'AbortError' ? new Error('השרת לא ענה בזמן – נסה שוב') : e;
+      if (attempt + 1 >= attempts || /UNAUTHORIZED|NOT_SET_UP/.test(String(lastError.message || lastError))) break;
+      await sleepMs(600 * (attempt + 1));
+    }finally{ clearTimeout(timer); }
+  }
+  throw lastError;
 }
 
 /* ---------- first-time setup (saved on this phone only) ---------- */
@@ -524,9 +552,9 @@ function showSetup(msg){
     <div class="hint">עושים את זה פעם אחת בכל מכשיר. הפרטים נשמרים רק במכשיר הזה.<br>
     את שני הפרטים מוצאים בגיליון שלך: הכתובת היא כתובת אפליקציית האינטרנט שקיבלת בפריסה (Deploy), והקוד מופיע בלשונית "הגדרות" בשורה "קוד גישה לאפליקציה".</div>
     <label class="hint">כתובת אפליקציית האינטרנט (מתחילה ב-https://script.google.com ומסתיימת ב-/exec)</label>
-    <input class="search" id="setApi" dir="ltr" value="${esc(CFG.api)}" placeholder="https://script.google.com/macros/s/.../exec">
+    <input class="search" id="setApi" dir="ltr" autocomplete="off" spellcheck="false" value="${esc(CFG.api)}" placeholder="https://script.google.com/macros/s/.../exec">
     <label class="hint">קוד גישה</label>
-    <input class="search" id="setK" dir="ltr" value="${esc(CFG.k)}">
+    <input class="search" id="setK" type="password" dir="ltr" autocomplete="current-password" spellcheck="false" value="${esc(CFG.k)}">
     <button class="btn" style="width:100%;margin-top:10px" onclick="saveSetup()">שמור והתחבר</button>
     <div class="hint" style="margin-top:10px">רוצים קודם לראות איך זה נראה? <a href="?demo">מצב הדגמה</a></div>
   </div>`;
@@ -556,9 +584,18 @@ function ageText(d){
 const isDone = i => (i.status||'').trim() === 'טופל';
 const isNR = i => (i.status||'').trim() === 'לא רלוונטי';
 const isUrgent = i => /דחוף/.test(i.urgency||'');
-function lastTouch(i){ return parseDate(i.updated) || parseDate(i.opened); }
+function cachedDate(i, field, cacheField){
+  if (i[cacheField + 'Src'] !== i[field]){ i[cacheField + 'Src'] = i[field]; i[cacheField] = parseDate(i[field]); }
+  return i[cacheField];
+}
+function lastTouch(i){ return cachedDate(i,'updated','_updatedDate') || cachedDate(i,'opened','_openedDate'); }
+function searchText(i){
+  const src = [i.name,i.phone,i.summary,i.task,i.lastMsg,i.id].join(' ');
+  if (i._searchSrc !== src){ i._searchSrc = src; i._search = src.toLowerCase(); }
+  return i._search;
+}
 const isEvent = i => !!(i.type||'').trim();
-const whenOf = i => parseDate(i.when);
+const whenOf = i => cachedDate(i,'when','_whenDate');
 const isLate = i => isEvent(i) && !isDone(i) && whenOf(i) && whenOf(i) < Date.now();
 const isStale = i => !isDone(i) && !isEvent(i) && lastTouch(i) && (Date.now()-lastTouch(i)) > 48*36e5;
 const needsSummary = i => i.type==='פגישה' && !isDone(i) && !i.msum && whenOf(i) && whenOf(i) < Date.now();
@@ -609,6 +646,11 @@ function toast(t, actLabel, actFn, ms){
 /* ---------- load & render ---------- */
 async function load(){
   document.getElementById('list').innerHTML = '<div class="spin">טוען…</div>';
+  loadWaQueue();
+  call('getLastReport').then(r => {
+    const el = document.getElementById('report');
+    if(r && r.text){ el.style.display='block'; el.innerHTML = '🤖 <b>דוח העוזר האחרון</b> (' + esc(r.date) + '): ' + esc(r.text); }
+  }).catch(()=>{});
   try{
     const d = await call('getData');
     if (d.cfg) {
@@ -617,23 +659,23 @@ async function load(){
       const t = TABS.find(x => x.k === 'eli'); if (t && MGR.name) t.t = '⭐ ' + MGR.name.split(/\s+/)[0];
     }
     S.items = (d.items || []).filter(i => !isNR(i) && !staleMeeting(i)); S.templates = d.templates || [];
-    render(); checkDue(); drawEmpty(); loadWaQueue();
+    render(); checkDue(); drawEmpty();
     if (OPEN_ID && S.items.some(i => i.id === OPEN_ID)) openItem(OPEN_ID);
-    call('getLastReport').then(r => {
-      const el = document.getElementById('report');
-      if(r && r.text){ el.style.display='block'; el.innerHTML = '🤖 <b>דוח העוזר האחרון</b> (' + esc(r.date) + '): ' + esc(r.text); }
-    }).catch(()=>{});
   }catch(e){
     document.getElementById('list').innerHTML = '<div class="empty">שגיאה בטעינה: ' + esc(e.message||e) + '</div>';
   }
 }
 
-function go(tab){ S.tab = tab; const h=document.getElementById('hdrT'); if(h) h.textContent = tab==='agenda' ? '📅 יומן' : '📋 פניות'; if(!WIDE()){ document.getElementById('detail').classList.remove('open'); S.cur = null; } render(); window.scrollTo(0,0); }
+function go(tab){ S.tab = tab; S.limit = 80; const h=document.getElementById('hdrT'); if(h) h.textContent = tab==='agenda' ? '📅 יומן' : '📋 פניות'; if(!WIDE()){ document.getElementById('detail').classList.remove('open'); S.cur = null; } render(); window.scrollTo(0,0); }
+let RENDER_TIMER = null;
+function renderSoon(){ clearTimeout(RENDER_TIMER); RENDER_TIMER = setTimeout(() => { S.limit = 80; render(); }, 120); }
+function showMore(){ S.limit += 120; render(); }
+function moreButton(list){ return list.length > S.limit ? '<button class="btn ghost" style="width:100%;margin:8px 0" onclick="showMore()">הצג עוד (' + (list.length - S.limit) + ')</button>' : ''; }
 function render(){
   const open = S.items.filter(i => !isDone(i));
   const today = new Date(); today.setHours(0,0,0,0);
   const tomorrow = new Date(today.getTime()+864e5);
-  const isToday = i => (parseDate(i.opened)||0) >= today && !isEvent(i);
+  const isToday = i => (cachedDate(i,'opened','_openedDate')||0) >= today && !isEvent(i);
   document.getElementById('sOpen').textContent = open.length;
   document.getElementById('sUrg').textContent = open.filter(isUrgent).length;
   document.getElementById('sStale').textContent = open.filter(isStale).length;
@@ -664,7 +706,7 @@ function render(){
     }
   });
   if(S.dept) list = list.filter(i => (i.dept||'אחר') === S.dept);
-  if(q) list = list.filter(i => [i.name,i.phone,i.summary,i.task,i.lastMsg,i.id].join(' ').includes(q));
+  if(q) list = list.filter(i => searchText(i).includes(q.toLowerCase()));
   if(S.tab!=='agenda') list.sort((a,b) => (lastTouch(b)||0)-(lastTouch(a)||0)); // newest update first
   if(S.tab!=='agenda' && S.tab!=='eli'){ // a person with several tickets = one card
     const seen = {};
@@ -679,9 +721,9 @@ function render(){
 
   const el = document.getElementById('list');
   if(S.tab==='agenda'){ renderAgenda(el, list); return; }
-  if(S.tab==='eli'){ el.innerHTML = '<button class="btn" style="width:100%;margin:4px 0 6px;background:var(--bad)" onclick="openEliTask()">➕ משימה חדשה מ' + esc(MGR.name || 'המנהל') + '</button>' + (list.length ? list.slice(0,200).map(ticketCard).join('') : '<div class="empty">אין משימות פתוחות מ' + esc(MGR.name || 'המנהל') + '</div>'); return; }
+  if(S.tab==='eli'){ el.innerHTML = '<button class="btn" style="width:100%;margin:4px 0 6px;background:var(--bad)" onclick="openEliTask()">➕ משימה חדשה מ' + esc(MGR.name || 'המנהל') + '</button>' + (list.length ? list.slice(0,S.limit).map(ticketCard).join('') + moreButton(list) : '<div class="empty">אין משימות פתוחות מ' + esc(MGR.name || 'המנהל') + '</div>'); return; }
   if(!list.length){ el.innerHTML = '<div class="empty">אין פניות להצגה 🎉</div>'; return; }
-  el.innerHTML = list.slice(0,200).map(i => isEvent(i) ? evCard(i) : ticketCard(i)).join('');
+  el.innerHTML = list.slice(0,S.limit).map(i => isEvent(i) ? evCard(i) : ticketCard(i)).join('') + moreButton(list);
 }
 function ticketCard(i){
   const cls = isDone(i) ? 'done' : isUrgent(i) ? 'urgent' : isStale(i) ? 'stale' : '';
@@ -1425,8 +1467,12 @@ function drawWaQueue(){
 }
 function waQPick(k){ const m = WA_Q[k]; if(m) openWa(m.name, m.text, m.row); }
 function waQDone(row, cancel){
+  const removed = WA_Q.filter(m => m.row === row);
   WA_Q = WA_Q.filter(m => m.row !== row); drawWaQueue();
-  call('markWaSent', row, !!cancel).catch(() => {});
+  call('markWaSent', row, !!cancel).catch(e => {
+    WA_Q = removed.concat(WA_Q); drawWaQueue();
+    toast('ההודעה לא סומנה בשרת: ' + (e.message || e));
+  });
 }
 
 /* ---------- reports ---------- */
@@ -1482,5 +1528,6 @@ load();
 if (/[?&]wa\b/.test(location.search)) { setTimeout(() => { try { openWa(); } catch(e) {} }, 400); }
 if (/[?&]mic\b/.test(location.search)) { setTimeout(() => { try { openCmd(); toggleMic(); } catch(e) {} }, 400); }
 </script>
+<script>if('serviceWorker' in navigator && !window.CRMNative){ navigator.serviceWorker.register('sw.js').catch(()=>{}); }</script>
 </body>
 </html>
